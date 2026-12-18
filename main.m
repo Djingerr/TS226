@@ -3,21 +3,30 @@ clc
 
 %% Parametres
 % -------------------------------------------------------------------------
+nom     = '(5,7)';                % Nom du code (legende et fichier de resultats)
+trellis = poly2trellis(3, [5 7]); % Treillis du code simule
 K = 1024; % Nombre de bits de message
-trellis = poly2trellis(3, [7,5], 7);
-N = (K + log2(trellis.numStates)) * log2(trellis.numOutputSymbols); % Nombre de bits codes par trame (treillis ferme)
+g_crc   = [];                     % Partie 3.2 : [1 1 1 1 1] (CRC 0x1f) avant le code, [] sinon
+
+m1 = max(length(g_crc) - 1, 0);   % Nombre de bits ajoutes par le CRC
+N = (K + m1 + log2(trellis.numStates)) * log2(trellis.numOutputSymbols); % Nombre de bits codés par trame (treillis fermé)
+if m1 > 0
+    % CRC + (13,17) equivaut au code convolutif de generateurs 0x1f*(13)_8 = (331)_8
+    % et 0x1f*(17)_8 = (245)_8 (produits de polynomes modulo 2), d'entree q avec v = q*g
+    trellis_eq = poly2trellis(8, [331 245]);
+end
 
 R = K/N; % Rendement de la communication
 
 M = 2;   % Modulation BPSK <=> 2 symboles
 
-EbN0dB_min  = 0; % Minimum de EbN0
+EbN0dB_min  = -2; % Minimum de EbN0
 EbN0dB_max  = 10; % Maximum de EbN0
-EbN0dB_step = 1;% Pas de EbN0
+EbN0dB_step = 0.5;% Pas de EbN0
 
 nbrErreur  = 100;  % Nombre d'erreurs à observer avant de calculer un BER
 nbrBitMax = 100e6;% Nombre de bits max à simuler
-TEBMin     = 1e-5; % BER min
+TEBMin     = 3e-6; % BER min
 
 EbN0dB  = EbN0dB_min:EbN0dB_step:EbN0dB_max;     % Points de EbN0 en dB à simuler
 EbN0    = 10.^(EbN0dB/10);% Points de EbN0 à simuler
@@ -70,8 +79,12 @@ for iSNR = 1:length(EbN0dB)
         %% Emetteur
         tx_tic  = tic;                 % Mesure du débit d'encodage
         u       = randi([0,1],K,1);    % Génération du message aléatoire
-        c       = cc_encode(u, trellis);                   % Encodage
-        x       = 1-2*c;               % Modulation QPSK
+        if m1 == 0
+            c   = cc_encode(u, trellis);                     % Encodage
+        else
+            c   = cc_encode(crc_encode(u, g_crc), trellis);  % CRC puis encodage (3.2)
+        end
+        x       = 1-2*c;               % Modulation BPSK
         T_tx    = T_tx+toc(tx_tic);    % Mesure du débit d'encodage
         debitTX = pqtNbr*K/8/T_tx/1e6;
         
@@ -82,7 +95,13 @@ for iSNR = 1:length(EbN0dB)
         %% Recepteur
         rx_tic = tic;                  % Mesure du débit de décodage
         Lc      = 2*y/sigmaz2(iSNR);   % Démodulation (retourne des LLRs)
-        u_rec   = viterbi_decode(Lc, trellis); % Decodage de Viterbi
+        if m1 == 0
+            u_rec = viterbi_decode(Lc, trellis);         % Decodage de Viterbi
+        else
+            q     = viterbi_decode(Lc, trellis_eq);      % Viterbi sur le treillis equivalent
+            v     = mod(conv(q, g_crc'), 2);             % v = q*g : mot CRC estime
+            u_rec = v(1:K);                              % le CRC est systematique
+        end
         
         BE      = sum(u(:) ~= u_rec(:)); % Nombre de bits faux sur cette trame
         bitErr  = bitErr + BE;
@@ -135,4 +154,21 @@ for iSNR = 1:length(EbN0dB)
 end
 fprintf(line      );
 %%
-save('NC.mat','EbN0dB','TEB', 'TEP', 'R', 'K', 'N', 'Pb_u', 'Pe_u')
+fichier = ['res_' regexprep(nom, '[^0-9A-Za-z+]', '_') '_K' num2str(K) '.mat'];
+save(fichier, 'nom', 'EbN0dB', 'TEB', 'TEP', 'R', 'K', 'N', 'Pb_u', 'Pe_u', 'debitRX')
+
+%% Fonction locale (partie 3.2)
+function v = crc_encode(u, g)
+% Encodage CRC systematique : v = [u ; r], r = reste de u(x).x^m1 par g(x)
+% (u : premier bit = plus haut degre ; g : coefficients, degre decroissant).
+% v(x) est alors un multiple de g(x).
+u  = u(:);  g = g(:);
+m1 = length(g) - 1;
+reg = [u; zeros(m1, 1)];               % u(x).x^m1
+for i = 1:length(u)
+    if reg(i)                          % division euclidienne bit a bit (XOR)
+        reg(i:i+m1) = mod(reg(i:i+m1) + g, 2);
+    end
+end
+v = [u; reg(end-m1+1:end)];            % message suivi du reste
+end

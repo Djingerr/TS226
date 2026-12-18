@@ -1,0 +1,280 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{../figures/}}
+\definecolor{rouge}{HTML}{C62828}
+\definecolor{fondcode}{HTML}{F5F7FA}
+\definecolor{commentaire}{HTML}{2E7D32}
+\lstset{language=Matlab, basicstyle=\ttfamily\footnotesize, backgroundcolor=\color{fondcode},
+  commentstyle=\color{commentaire}, keywordstyle=\color{blue!60!black}\bfseries,
+  frame=single, rulecolor=\color{gray!40}, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, aboveskip=6pt, belowskip=4pt, xleftmargin=4pt, xrightmargin=4pt}
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parskip}{3pt}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\EbNo}{E_b/N_0}
+\newcommand{\remarque}[1]{\par\smallskip\noindent\fcolorbox{gray!50}{gray!7}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\small\textbf{Remarque.} #1}}\par\smallskip}
+
+\title{\vspace{-1.5cm}TP de codage canal\\[2pt]\large Codes convolutifs et décodage de Viterbi}
+\author{Marco Cirou \and Maxime Bureau}
+\date{7 décembre 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.8cm}
+
+\section{Chaîne simulée}
+Tous les codes du TP ont $n_b=1$ entrée et $n_s=2$ sorties ; l'état de l'encodeur est le contenu de son registre
+(mémoire $m$, $2^m$ états). Sous Matlab, \code{poly2trellis} décrit le treillis par les tableaux \code{nextStates} et
+\code{outputs} (octal), indexés par l'état courant et le bit d'entrée.
+Le message $u$ de $K$ bits est encodé en $N$ bits, modulé en BPSK ($x=1-2c$, $E_s=1$) et transmis sur un canal
+gaussien $y=x+z$, $z\sim\mathcal N(0,\sigma^2)$. Avec $R=K/N$ : $\sigma^2=\frac{1}{2R\,\EbNo}$, et le démodulateur
+fournit les LLR $L_c=\ln\frac{P(y|c=0)}{P(y|c=1)}=\frac{2y}{\sigma^2}$.
+
+\remarque{pour $\left(1,\frac57\right)_8$ (\code{poly2trellis(3,[7 5],7)}), le tableau 2 du sujet donne
+\code{outputs} $=[0\ 2;\ 0\ 2;\ 1\ 3;\ 1\ 3]$, mais Matlab renvoie $[0\ 3;\ 0\ 3;\ 1\ 2;\ 1\ 2]$ (\code{nextStates}
+$=[0\ 2;\ 2\ 0;\ 3\ 1;\ 1\ 3]$). On le vérifie à la main : depuis l'état 0, l'entrée 1 donne le bit systématique 1 et le bit
+de parité 1, donc la sortie $11_2=3$.}
+
+\section{Encodage et décodage}
+\paragraph{\code{cc\_encode}.} Pour chaque section, l'état courant et le bit d'entrée donnent, par \code{nextStates} et
+\code{outputs}, l'état suivant et les $n_s$ bits de sortie (convertis de l'octal en binaire une seule fois avant la boucle). L'état initial est 0.
+Pour fermer le treillis, on ajoute $m$ sections où l'on choisit l'entrée qui fait entrer un 0 dans le bit de poids fort de
+l'état suivant :
+\begin{lstlisting}
+entree = double(trellis.nextStates(etat+1, 1) >= 2^(m-1));   % fermeture
+\end{lstlisting}
+Depuis un état donné, les deux états suivants ne diffèrent que par ce bit : l'un des deux convient toujours, y
+compris pour les codes récursifs (dont les bits de fermeture ne sont pas forcément nuls). On a donc $L=K+m$ sections,
+$N=n_s(K+m)$ et $R=\frac{K}{n_s(K+m)}$.
+
+\paragraph{\code{viterbi\_decode}.} Sur canal gaussien, le chemin le plus vraisemblable maximise la corrélation entre ses symboles
+BPSK et les LLR : la métrique d'une branche de symboles $x_b$ vaut $x_b\cdot L_c(l)$. On part de l'état 0 (métrique 0,
+$-\infty$ ailleurs) ; à chaque section, on garde pour chaque état le meilleur des deux chemins qui y arrivent (le survivant),
+en mémorisant son état précédent et son bit d'entrée (\code{etat\_prec}, \code{entree\_prec}). Le treillis étant fermé, la remontée
+part de l'état 0 à la dernière section, et l'on retire les $m$ bits de fermeture :
+\begin{lstlisting}
+candidat = metrique(etat+1, l) + x(2*etat + entree + 1, :) * y_l(:);   % addition
+suivant  = trellis.nextStates(etat+1, entree+1);
+if candidat > metrique(suivant+1, l+1)       % comparaison-selection (egalite : on garde le 1er)
+    metrique(suivant+1, l+1) = candidat;
+    etat_prec(suivant+1, l) = etat;  entree_prec(suivant+1, l) = entree;
+end
+\end{lstlisting}
+La complexité est proportionnelle à $2^mL$ (contre $2^K$ en exhaustif). L'implémentation est une double boucle simple, non
+vectorisée : son débit est limité par les boucles Matlab. La figure~\ref{fig:treillis} déroule l'algorithme sur un exemple.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=2.0cm, y=-0.95cm,
+  etat/.style={circle, draw, fill=white, inner sep=0pt, minimum size=0.42cm, font=\scriptsize},
+  br0/.style={gray!55, thick}, br1/.style={gray!55, thick, dashed},
+  surv/.style={rouge, line width=2pt}]
+  \foreach \t/\liste in {0/{0}, 1/{0,2}, 2/{0,1,2,3}, 3/{0,1,2,3}, 4/{0,1,2,3}, 5/{0,1,2,3}} {
+    \foreach \s in \liste { \coordinate (s\s t\t) at (\t,\s); } }
+  \draw[br0] (s0t0) -- (s0t1); \draw[br1] (s0t0) -- (s2t1);
+  \draw[br0] (s0t1) -- (s0t2); \draw[br1] (s0t1) -- (s2t2);
+  \draw[br0] (s2t1) -- (s1t2); \draw[br1] (s2t1) -- (s3t2);
+  \foreach \t [evaluate=\t as \u using int(\t+1)] in {2,3,4} {
+    \draw[br0] (s0t\t) -- (s0t\u); \draw[br1] (s0t\t) -- (s2t\u);
+    \draw[br0] (s1t\t) -- (s0t\u); \draw[br1] (s1t\t) -- (s2t\u);
+    \draw[br0] (s2t\t) -- (s1t\u); \draw[br1] (s2t\t) -- (s3t\u);
+    \draw[br0] (s3t\t) -- (s1t\u); \draw[br1] (s3t\t) -- (s3t\u); }
+  \draw[surv] (s0t0) -- (s2t1) -- (s1t2) -- (s2t3) -- (s1t4) -- (s0t5);
+  \foreach \t/\s/\v in {0/0/0, 1/0/-2, 1/2/2, 2/0/0, 2/1/2, 2/2/-4, 2/3/2,
+      3/0/2, 3/1/2, 3/2/4, 3/3/2, 4/0/2, 4/1/6, 4/2/2, 4/3/4, 5/0/8, 5/1/4, 5/2/4, 5/3/4} {
+    \node[etat] at (s\s t\t) {\v}; }
+  \foreach \s in {0,1,2,3} { \node[left=0.3cm, font=\small] at (0,\s) {état \s}; }
+  \foreach \t/\r in {1/{$-1,-1$}, 2/{${\color{rouge}+1},+1$}, 3/{$+1,+1$}, 4/{$-1,+1$}, 5/{$-1,-1$}} {
+    \node[font=\scriptsize, gray!70!black] at (\t-0.5, -0.7) {reçu \r}; }
+\end{tikzpicture}
+\caption{Viterbi sur le code $(7,5)_8$ pour $u = [1\,0\,1]$ ($c = 11\,10\,00\,10\,11$), avec des LLR
+$\pm 1$ et une erreur du canal (en rouge). Dans chaque état : métrique du survivant. Trait plein :
+entrée 0 ; tirets : entrée 1. En rouge, le chemin remonté depuis l'état 0, qui redonne
+$\hat u = [1\,0\,1]$ : l'erreur est corrigée.}
+\label{fig:treillis}
+\end{figure}
+
+\paragraph{Protocole de simulation.} \code{main.m} simule un code à la fois (nom, treillis, $K$ et, pour la partie~\ref{sec:expurge},
+polynôme du CRC réglés en tête de fichier). $\EbNo$ va de $-2$ à $10$~dB par pas de $0{,}5$~dB ; pour chaque point on simule des
+trames jusqu'à 100 bits faux (au plus $10^8$ bits), et on arrête la courbe dès que le TEB passe sous $3\times10^{-6}$. On mesure le
+TEB (bits d'information faux) et le TEP (trames avec au moins une erreur). La référence non codée est la BPSK théorique
+$P_b=Q(\sqrt{2\EbNo})$, qui passe sous $10^{-5}$ à $9{,}59$~dB. Avec 100 erreurs par point, l'$\EbNo$ lu à $10^{-5}$ est incertain
+d'environ $0{,}1$ à $0{,}2$~dB : on ne commente pas des écarts plus petits.
+
+\section{Impact de la mémoire ($K=1024$)}
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.68\linewidth]{fig1_TEB_memoire.pdf}
+\caption{TEB des codes $(2,3)_8$, $(5,7)_8$, $(13,15)_8$, $(133,171)_8$ ($K=1024$) ; pointillé horizontal : $10^{-5}$.}
+\label{fig:memoire}
+\end{figure}
+Le gain de codage $G_c$ est l'écart entre l'$\EbNo$ où la BPSK non codée passe sous $10^{-5}$ (9,59~dB) et celui du code. On le compare
+au gain asymptotique $10\log_{10}(R\,d_{min})$ ($d_{min}$ donnée par \code{distspec}, $R$ du treillis fermé).
+
+\begin{table}[h]
+\centering\small
+\caption{Impact de la mémoire ($K=1024$, treillis fermé).}
+\label{tab:memoire}
+\begin{tabular}{lcccccccc}
+\toprule
+Code & $m$ & États & $R$ & $d_{min}$ & $\EbNo$ à $10^{-5}$ & $G_c$ & $10\log_{10}(R d_{min})$ & Débit Rx \\
+ & & & & & (dB) & (dB) & (dB) & (Mo/s) \\
+\midrule
+$(2,3)_8$     & 1 & 2  & 0,4995 & 3  & 7,87 & 1,72 & 1,76 & \textcolor{rouge}{à relever} \\
+$(5,7)_8$     & 2 & 4  & 0,4990 & 5  & 5,85 & 3,74 & 3,97 & \textcolor{rouge}{à relever} \\
+$(13,15)_8$   & 3 & 8  & 0,4985 & 6  & 5,56 & 4,03 & 4,76 & \textcolor{rouge}{à relever} \\
+$(133,171)_8$ & 6 & 64 & 0,4971 & 10 & 4,16 & 5,43 & 6,96 & \textcolor{rouge}{à relever} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Le gain augmente avec la mémoire, comme la distance minimale (3, 5, 6, 10) : un chemin erroné diffère du bon sur au moins $d_{min}$ bits
+codés et sa probabilité décroît en $Q(\sqrt{2d_{min}R\,\EbNo})$. Les gains mesurés restent sous les gains asymptotiques, et l'écart
+croît avec la mémoire (0,04 ; 0,23 ; 0,73 puis 1,5~dB) : à $10^{-5}$ on n'est pas encore asymptotique, car les chemins de poids un peu
+supérieur à $d_{min}$ sont bien plus nombreux quand le nombre d'états augmente (pour $(133,171)_8$ : 11 événements de poids 10, 38 de
+poids 12, 193 de poids 14 ; un seul de poids 5 pour $(5,7)_8$). C'est pourquoi $(13,15)_8$ ne gagne que 0,3~dB sur $(5,7)_8$ alors que
+leurs gains asymptotiques diffèrent de 0,8~dB. Sous environ 1~dB, tous les codes font moins bien que le non codé : le décodeur se trompe sur
+des chemins entiers (erreurs en rafales) et chaque bit codé ne porte qu'une demi-énergie de bit.
+
+Le coût du décodeur croît comme le nombre d'états $2^m$ : $(133,171)_8$ offre 1,4~dB de mieux que $(13,15)_8$ pour un décodeur 8 fois plus
+coûteux (et davantage en matériel) ; c'est le compromis classique gain/complexité.
+
+\section{Encodage récursif et non récursif}
+On compare, pour $K=1024$, $(5,7)_8$ et $(13,15)_8$ à leurs versions récursives systématiques $\left(1,\frac57\right)_8$ et
+$\left(1,\frac{15}{13}\right)_8$.
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig2_recursif.pdf}
+\caption{TEB (gauche) et TEP (droite), non récursif (trait plein) et récursif (tirets), $K=1024$.}
+\label{fig:recursif}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{Récursif / non récursif ($K=1024$).}
+\label{tab:recursif}
+\begin{tabular}{lcccc}
+\toprule
+Code & $d_{min}$ & $\EbNo$ à TEB $=10^{-5}$ (dB) & $\EbNo$ à TEP $=10^{-2}$ (dB) & bits faux / trame fausse \\
+\midrule
+$(5,7)_8$                        & 5 & 5,85 & 5,74 & 1,5 \\
+$\left(1,\frac57\right)_8$       & 5 & 6,26 & 5,80 & 3,0 \\
+$(13,15)_8$                      & 6 & 5,56 & 5,26 & 2,4 \\
+$\left(1,\frac{15}{13}\right)_8$ & 6 & 5,61 & 5,15 & 3,2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Observations.} Les TEP d'un code et de sa version récursive se superposent (écarts de 0,06 et 0,11~dB à TEP $=10^{-2}$,
+dans l'incertitude). Les TEB sont plus écartés : $\left(1,\frac57\right)_8$ est en retrait de 0,4~dB sur $(5,7)_8$ à $10^{-5}$ (0,05~dB pour
+$(13,15)_8$, dans l'incertitude), et les codes récursifs font environ 3 bits faux par trame erronée contre 1,5 pour $(5,7)_8$.
+
+\paragraph{Démonstration.} Notons $D$ le retard, $g_1=1+D+D^2$ ($7_8$), $g_2=1+D^2$ ($5_8$). L'encodeur non récursif associe à une
+entrée $a(D)$ le mot $\big(a g_1,\,a g_2\big)$. L'encodeur récursif associe à $u(D)$ le mot $\big(u,\,u\,g_2/g_1\big)$ ; le contenu du
+registre est $a=u/g_1$ et, le treillis étant fermé, $a$ est un polynôme fini avec $u=a\,g_1$ : le mot s'écrit $\big(a g_1,\,a g_2\big)$.
+Les deux encodeurs ont donc le même ensemble de mots de code, seule l'association message/mot de code change : même spectre de distance,
+même $d_{min}$ et, en décodage ML, même TEP.
+
+Le TEB compte les bits d'information faux, donc le poids de l'entrée qui produit chaque mot erroné. Le mot de poids $d_{min}=5$ vient de
+$a=1$ (poids 1) pour le non récursif, mais de $u=g_1=1+D+D^2$ (poids 3) pour le récursif ; plus généralement une entrée récursive qui diverge
+puis reconverge est multiple de $g_1$, donc de poids $\ge2$. À fort SNR, le récursif produit plus de bits faux par trame erronée, d'où un TEB
+plus élevé à TEP égal (3 contre 1,5 mesuré), avec un écart petit en dB car le TEB décroît très vite. L'intérêt des codes récursifs
+n'apparaît donc pas avec Viterbi seul mais dans les turbocodes.
+
+\section{Codes courts ($K=64$)}
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.68\linewidth]{fig3_codes_courts.pdf}
+\caption{TEB pour $K=1024$ (trait plein) et $K=64$ (tirets).}
+\label{fig:courts}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{Rendement, distance minimale et performances, $K=1024$ / $K=64$.}
+\label{tab:courts}
+\resizebox{\linewidth}{!}{\begin{tabular}{lccccccc}
+\toprule
+Code & $R$ (1024) & $R$ (64) & Perte de $R$ & $d_{min}$ & $\EbNo$ à TEB $=10^{-5}$ & $\EbNo$ à TEP $=10^{-2}$ \\
+ & & & (dB) & (1024 / 64) & (dB) (1024 / 64) & (dB) (1024 / 64) \\
+\midrule
+$(2,3)_8$     & 0,4995 & 0,4923 & 0,06 & 3 / 3   & 7,87 / 7,96 & 7,86 / 6,56 \\
+$(5,7)_8$     & 0,4990 & 0,4848 & 0,13 & 5 / 5   & 5,85 / 5,97 & 5,74 / 4,64 \\
+$(13,15)_8$   & 0,4985 & 0,4776 & 0,19 & 6 / 6   & 5,56 / 5,72 & 5,26 / 4,12 \\
+$(133,171)_8$ & 0,4971 & 0,4571 & 0,36 & 10 / 10 & 4,16 / 4,50 & 3,65 / 2,94 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+La distance minimale ne dépend pas de $K$ (elle est fixée par la structure du code), mais les $m$ bits de fermeture pèsent beaucoup plus sur une
+trame courte : pour $(133,171)_8$, $R$ passe de 0,497 à $64/140=0{,}457$, soit 0,36~dB de perte. À $10^{-5}$, le TEB de $K=64$ est décalé vers la
+droite de 0,09 ; 0,12 ; 0,16 et 0,34~dB, ce qui coïncide, à l'incertitude près, avec ces pertes de rendement : la dégradation du TEB se réduit à la
+perte de rendement. Le TEP est en revanche nettement plus faible (gain de 0,7 à 1,3~dB à $10^{-2}$) car il est à peu près proportionnel au nombre de
+sections, divisé par 16.
+
+Les trames courtes réduisent la latence et la mémoire du décodeur et conviennent aux messages de contrôle ou aux capteurs ; en contrepartie la
+fermeture coûte du rendement et les codes performants sur trames longues (turbocodes, LDPC) perdent leur avantage. Les codes convolutifs restent
+utilisés pour les canaux de contrôle des standards cellulaires, souvent en version tail-biting (état final imposé égal à l'état initial).
+
+\section{Codes expurgés ($K=64$)}\label{sec:expurge}
+On concatène le CRC $0\mathrm{x}1\mathrm{f}=1+D+D^2+D^3+D^4$ ($m_1=4$) et le code $(13,17)_8$. Le mot de code est $v=q\,g$ : c'est un code
+convolutif de générateurs ceux de $(13,17)_8$ multipliés par $g$ modulo 2, soit $(331,245)_8$, de mémoire 7 (128 états) ; par exemple
+$(1+D+D^2+D^3+D^4)(1+D+D^3)=1+D^3+D^4+D^6+D^7=331_8$. \code{distspec} refuse ce code (catastrophique) : \code{plot\_results.m} compte donc
+directement les mots de code de poids $w$ du code en bloc à $K=64$ (fonction \code{spectre}). Tableau~\ref{tab:spectre} : quatre premiers éléments
+non nuls $A_w$.
+
+\begin{table}[h]
+\centering\small
+\caption{Spectre de distance à $K=64$ (treillis fermé).}
+\label{tab:spectre}
+\resizebox{\linewidth}{!}{\begin{tabular}{lcccc}
+\toprule
+Code & $R$ & États du décodeur & $d_{min}$ & $A_w$ \\
+\midrule
+$(13,17)_8$        & $64/134=0{,}4776$ & 8   & 6  & $A_6=63$, $A_7=187$, $A_8=301$, $A_9=644$ \\
+CRC $+\,(13,17)_8$ & $64/142=0{,}4507$ & 128 & 9  & $A_9=64$, $A_{10}=61$, $A_{11}=177$, $A_{12}=996$ \\
+$(133,171)_8$      & $64/140=0{,}4571$ & 64  & 10 & $A_{10}=660$, $A_{12}=2117$, $A_{14}=10245$, $A_{16}=66249$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.68\linewidth]{fig4_codes_expurges.pdf}
+\caption{TEP simulé (traits pleins) et FER théorique, formule (1) (pointillés), $K=64$.}
+\label{fig:expurge}
+\end{figure}
+
+La formule (1) $P_e=\sum_{w}A_w\,Q\big(\sqrt{2wR\,\EbNo}\big)$ (poids jusqu'à 20) donne, à FER $=10^{-3}$, 5,10~dB pour $(13,17)_8$, 3,83~dB pour
+le code concaténé et 3,95~dB pour $(133,171)_8$. L'expurgation relève $d_{min}$ de 6 à 9 et fait gagner 1,3~dB pour une perte de rendement de
+0,25~dB seulement ; le code concaténé bat aussi $(133,171)_8$ d'environ 0,1~dB à tous les niveaux de FER (3,07 contre 3,18~dB à $10^{-2}$). Les
+deux codes n'ont pas le même rendement : $64/142$ contre $64/140$ (4 bits de CRC, mais 3 sections de fermeture au lieu de 6, donc 2 bits codés de
+plus, soit 0,06~dB). Sa $d_{min}$ est plus petite (9 contre 10), mais son spectre est bien moins fourni ($A_9=64$ contre $A_{10}=660$), ce qui
+compte davantage dans (1). Sur le TEB à $10^{-5}$ il ne gagne pas (4,66 contre 4,50~dB, écart proche de l'incertitude).
+
+\paragraph{Décodage et encodage CRC.} Le code concaténé étant un code convolutif $(331,245)_8$, un Viterbi sur son treillis à 128 états
+(\code{trellis\_eq} dans \code{main.m}) est un décodeur ML ; on en déduit $v=q\,g$ par convolution, et le message est formé des $K$ premiers
+bits ($v$ est systématique). Les TEP simulés se superposent à la formule (1) (figure~\ref{fig:expurge}), ce qui valide aussi la chaîne complète.
+Le coût est 128 états, le double de $(133,171)_8$ : à performances voisines, l'expurgation ne gagne pas en complexité avec un décodage ML. Une
+alternative moins coûteuse mais non ML serait un Viterbi à liste sur les 8 états de $(13,17)_8$, qui renvoie le premier candidat à CRC valide
+(non testé). La fonction \code{crc\_encode} calcule le reste de $u(D)D^{m_1}$ par $g(D)$ (division par XOR) et le concatène au message.
+
+\section{Conclusion}
+Le gain de codage croît avec la distance minimale (1,7~dB pour $m=1$, 5,4~dB pour $m=6$) au prix d'une complexité en $2^m$. Récursif et non récursif
+engendrent le même code (même $d_{min}$, même TEP) mais le récursif a un TEB plus élevé. Sur trames courtes, $d_{min}$ est conservée et la fermeture
+décale le TEB de la perte de rendement. Enfin l'expurgation par CRC relève $d_{min}$ de 6 à 9 et donne un FER théorique légèrement meilleur que
+$(133,171)_8$, avec un décodeur ML deux fois plus coûteux.
+
+\end{document}
